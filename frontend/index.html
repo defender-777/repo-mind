@@ -270,6 +270,17 @@
             display: block;
         }
 
+        .notice {
+            display: none;
+            background: rgba(240, 190, 97, 0.1);
+            border: 1px solid rgba(240, 190, 97, 0.35);
+            color: #f0d291;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 16px 0;
+        }
+        .notice.active { display: block; }
+
         ::-webkit-scrollbar {
             width: 8px;
         }
@@ -361,9 +372,11 @@
                 />
                 <button id="analyzeBtn" onclick="analyzeRepo()">Analyze</button>
             </div>
+            <label class="ai-opt-in"><input id="geminiSourceOptIn" type="checkbox">Allow Gemini source sharing for summaries and chat. When enabled, RepoMind sends the repository file list and selected source excerpts to Google's Gemini API. Common credential assignments, token formats, and PEM private-key blocks are redacted best-effort; review the repository before opting in. Off by default.</label>
         </div>
 
         <div class="error" id="errorMsg"></div>
+        <div class="notice" id="noticeMsg" role="status"></div>
 
         <div class="loading" id="loading">
             <div class="spinner"></div>
@@ -411,7 +424,7 @@
                 <div><label for="executionPaths">Max paths</label><input id="executionPaths" type="number" min="1" max="10" value="5"></div>
                 <div><button id="executionAnalyzeButton" type="button" onclick="analyzeExecutionPath()">Analyze path</button></div>
             </div>
-            <label class="ai-opt-in"><input id="executionAiOptIn" type="checkbox">Optional: send the traced source excerpts and references to the existing Watsonx provider for a natural-language explanation.</label>
+            <label class="ai-opt-in"><input id="executionAiOptIn" type="checkbox">Optional: send only the computed trace's source excerpts, file/line references, unresolved calls, and limitations to Gemini for a natural-language explanation.</label>
             <div id="executionStatus" class="muted" role="status"></div>
             <div id="executionError" class="execution-error" role="alert"></div>
             <div id="executionResults" hidden>
@@ -432,9 +445,8 @@
     </div>
 
     <script>
-        const forwardedHost = location.hostname.replace(/^\d+-/, '8000-');
         const API_BASE = new URLSearchParams(location.search).get('api') ||
-            (/^\d+-/.test(location.hostname) ? `${location.protocol}//${forwardedHost}` : 'http://127.0.0.1:8000');
+            (location.protocol === 'file:' ? 'http://127.0.0.1:8000' : location.origin);
         let currentRepoUrl = '';
 
         async function analyzeRepo() {
@@ -453,6 +465,7 @@
 
             currentRepoUrl = repoUrl;
             hideError();
+            hideWarning();
             showLoading(true);
             hideResults();
 
@@ -462,7 +475,10 @@
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ github_url: repoUrl })
+                    body: JSON.stringify({
+                        github_url: repoUrl,
+                        include_ai_explanation: document.getElementById('geminiSourceOptIn').checked
+                    })
                 });
 
                 if (!response.ok) {
@@ -478,6 +494,7 @@
                 }
                 
                 displayResults(data);
+                if (data.warning) showWarning(data.warning);
                 showLoading(false);
             } catch (error) {
                 showLoading(false);
@@ -531,6 +548,11 @@
                 return;
             }
 
+            if (!document.getElementById('geminiSourceOptIn').checked) {
+                addChatMessage('Enable the Gemini source-sharing option above before asking a question. No repository excerpts were sent.', 'assistant');
+                return;
+            }
+
             // Add user message to chat
             addChatMessage(question, 'user');
             input.value = '';
@@ -547,7 +569,8 @@
                     body: JSON.stringify({
                         github_url: currentRepoUrl,
                         question: question,
-                        repo_data: currentRepoData
+                        repo_data: currentRepoData,
+                        include_ai_explanation: true
                     })
                 });
 
@@ -620,6 +643,18 @@
             document.getElementById('errorMsg').classList.remove('active');
         }
 
+        function showWarning(message) {
+            const notice = document.getElementById('noticeMsg');
+            notice.textContent = message;
+            notice.classList.add('active');
+        }
+
+        function hideWarning() {
+            const notice = document.getElementById('noticeMsg');
+            notice.textContent = '';
+            notice.classList.remove('active');
+        }
+
         function escapeHtml(text) {
             const div = document.createElement('div');
             div.textContent = text;
@@ -633,6 +668,6 @@
             }
         });
     </script>
-    <script src="execution_path.js"></script>
+    <script src="/assets/execution_path.js"></script>
 </body>
 </html>

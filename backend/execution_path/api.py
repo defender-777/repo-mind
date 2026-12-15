@@ -86,13 +86,19 @@ def analyze_snapshot(request: AnalyzeRequest) -> dict[str, Any]:
             max_paths=request.max_paths,
         )
         if request.include_ai_explanation and result.get("execution_paths"):
-            logger.info("Optional execution-path AI explanation requested")
-            explanation = explain_trace(request.question, result["execution_paths"])
+            logger.info("Optional Gemini execution-path explanation requested")
+            unresolved_calls = [node for node in result.get("nodes", []) if node.get("entity_type") == "unresolved"]
+            explanation = explain_trace(
+                request.question,
+                result["execution_paths"],
+                limitations=result.get("limitations", []),
+                unresolved_calls=unresolved_calls,
+            )
             if explanation:
                 result["explanation"]["text"] = explanation
-                result["explanation"]["provider"] = "watsonx.ai"
+                result["explanation"]["provider"] = "Gemini"
             else:
-                result["limitations"].append("Optional Watsonx AI explanation was unavailable; deterministic trace remains available.")
+                result["limitations"].append("Optional Gemini explanation was unavailable; the deterministic trace remains available.")
         logger.info("Execution-path analysis completed: %d paths", len(result["execution_paths"]))
         return result
     except ValueError as exc:

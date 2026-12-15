@@ -12,7 +12,10 @@ from pathlib import Path
 
 # Import functions to test
 from repo_handler import fetch_repo, _get_file_priority, _should_skip_directory, _should_skip_file
-from analyzer import analyze_repo, _create_prompt, _call_watsonx_api
+from analyzer import analyze_repo, _create_prompt
+import gemini_client
+from main import app
+from fastapi.testclient import TestClient
 
 
 class TestFetchRepo(unittest.TestCase):
@@ -55,7 +58,8 @@ class TestFetchRepo(unittest.TestCase):
     @patch('repo_handler._read_file_safely')
     @patch('repo_handler.tempfile.mkdtemp')
     @patch('repo_handler.shutil.rmtree')
-    def test_fetch_repo_successful_clone(self, mock_rmtree, mock_mkdtemp, 
+    @patch('repo_handler.os.path.exists', return_value=True)
+    def test_fetch_repo_successful_clone(self, mock_exists, mock_rmtree, mock_mkdtemp,
                                          mock_read_file, mock_collect, mock_clone):
         """Test 3: fetch_repo should successfully clone and analyze a repository"""
         # Setup mocks
@@ -138,9 +142,16 @@ class TestAnalyzeRepo(unittest.TestCase):
         self.assertEqual(result["architecture_summary"], "")
         self.assertEqual(result["module_breakdown"], "")
         self.assertEqual(result["key_flows"], "")
+
+    def test_analyze_repo_does_not_share_source_without_opt_in(self):
+        repo_data = {"file_tree": ["src/app.py"], "file_contents": {"src/app.py": "def run(): pass"}}
+        with patch("analyzer.generate_text") as mock_gemini:
+            result = analyze_repo(repo_data)
+        self.assertIn("not enabled", result["error"])
+        mock_gemini.assert_not_called()
     
-    @patch('analyzer._call_watsonx_api')
-    def test_analyze_repo_successful_analysis(self, mock_watsonx):
+    @patch('analyzer.generate_text')
+    def test_analyze_repo_successful_analysis(self, mock_gemini):
         """Test 6: analyze_repo should successfully generate all three analyses"""
         # Setup mock repository data
         repo_data = {
@@ -159,16 +170,16 @@ class TestAnalyzeRepo(unittest.TestCase):
             "error": None
         }
         
-        # Mock watsonx API responses
+        # Mock Gemini explanations without making a live provider call.
         mock_responses = [
             "This is a Python web application built with FastAPI framework. It follows a modular architecture with separate source and test directories.",
             "Main modules:\n1. src/ - Contains application source code\n2. tests/ - Contains unit tests\n3. Root configuration files",
             "Key flows:\n1. API Request Flow: Client -> FastAPI -> Handler -> Response\n2. Testing Flow: pytest -> test files -> assertions"
         ]
-        mock_watsonx.side_effect = mock_responses
+        mock_gemini.side_effect = mock_responses
         
         # Execute
-        result = analyze_repo(repo_data)
+        result = analyze_repo(repo_data, include_ai_explanation=True)
         
         # Assertions
         self.assertIsNone(result["error"])
@@ -176,8 +187,8 @@ class TestAnalyzeRepo(unittest.TestCase):
         self.assertIn("Main modules", result["module_breakdown"])
         self.assertIn("Key flows", result["key_flows"])
         
-        # Verify watsonx was called 3 times
-        self.assertEqual(mock_watsonx.call_count, 3)
+        # Verify Gemini was called once for each analysis section.
+        self.assertEqual(mock_gemini.call_count, 3)
 
 
 class TestHelperFunctions(unittest.TestCase):
@@ -196,7 +207,7 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertEqual(_get_file_priority("Dockerfile"), 1)
         
         # Source files in src/ (priority 2)
-        self.assertEqual(_get_file_priority("src/app.py"), 2)
+        self.assertEqual(_get_file_priority("src/module.py"), 2)
         
         # Other files (priority 3 or 4)
         priority = _get_file_priority("tests/test_app.py")
@@ -278,83 +289,157 @@ class TestPromptCreation(unittest.TestCase):
         self.assertIn("api", prompt.lower())
 
 
-class TestWatsonxIntegration(unittest.TestCase):
-    """Test cases for watsonx.ai integration"""
-    
-    @patch.dict(os.environ, {
-        'WATSONX_API_KEY': '',
-        'WATSONX_PROJECT_ID': ''
-    })
-    def test_call_watsonx_api_missing_credentials(self):
-        """Test 13: _call_watsonx_api should handle missing credentials"""
-        with self.assertRaises(ValueError) as context:
-            _call_watsonx_api("test prompt")
-        
-        self.assertIn("WATSONX_API_KEY", str(context.exception))
-    
-    @patch.dict(os.environ, {
-        'WATSONX_API_KEY': 'test_key',
-        'WATSONX_PROJECT_ID': 'test_project'
-    })
-    @patch('analyzer._get_iam_token')
-    @patch('analyzer.httpx.Client')
-    def test_call_watsonx_api_successful_call(self, mock_client, mock_get_token):
-        """Test 14: _call_watsonx_api should successfully call the API"""
-        # Mock IAM token
-        mock_get_token.return_value = "test_iam_token"
-        
-        # Mock HTTP response
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "results": [
-                {"generated_text": "This is a test response from Granite model"}
-            ]
+class TestGeminiIntegration(unittest.TestCase):
+    """Mocked tests for the backend-only Gemini REST integration."""
+
+    def test_missing_credentials_skips_network_call(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}), patch("gemini_client.httpx.Client") as client:
+            self.assertIsNone(gemini_client.generate_text("test prompt"))
+            client.assert_not_called()
+
+    def test_request_header_payload_and_response_parsing(self):
+        response = MagicMock()
+        response.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "Grounded answer"}]}}]
         }
-        mock_response.raise_for_status = MagicMock()
-        
-        # Mock client context manager
-        mock_client_instance = MagicMock()
-        mock_client_instance.post.return_value = mock_response
-        mock_client.return_value.__enter__.return_value = mock_client_instance
-        
-        # Execute
-        result = _call_watsonx_api("Analyze this code")
-        
-        # Assertions
-        self.assertIsNotNone(result)
-        self.assertIn("test response", result)
-        mock_get_token.assert_called_once()
-        mock_client_instance.post.assert_called_once()
-    
-    @patch.dict(os.environ, {
-        'WATSONX_API_KEY': 'test_key',
-        'WATSONX_PROJECT_ID': 'test_project'
-    })
-    @patch('analyzer._get_iam_token')
-    @patch('analyzer.httpx.Client')
-    def test_call_watsonx_api_http_error(self, mock_client, mock_get_token):
-        """Test 15: _call_watsonx_api should handle HTTP errors gracefully"""
-        # Mock IAM token
-        mock_get_token.return_value = "test_iam_token"
-        
-        # Mock HTTP error
+        http_client = MagicMock()
+        http_client.post.return_value = response
+        client_factory = MagicMock()
+        client_factory.return_value.__enter__.return_value = http_client
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "unit-test-key",
+            "GEMINI_MODEL": "gemini-4-hydrogen",
+        }), patch("gemini_client.httpx.Client", client_factory):
+            result = gemini_client.generate_text(
+                "Explain this source", system_instruction="Use evidence only", max_output_tokens=5000
+            )
+        self.assertEqual(result, "Grounded answer")
+        args, kwargs = http_client.post.call_args
+        self.assertIn("models/gemini-4-hydrogen:generateContent", args[0])
+        self.assertNotIn("unit-test-key", args[0])
+        self.assertEqual(kwargs["headers"]["x-goog-api-key"], "unit-test-key")
+        self.assertEqual(kwargs["json"]["contents"][0]["parts"][0]["text"], "Explain this source")
+        self.assertEqual(kwargs["json"]["systemInstruction"]["parts"][0]["text"], "Use evidence only")
+        self.assertEqual(kwargs["json"]["generationConfig"]["maxOutputTokens"], 4096)
+        self.assertLessEqual(client_factory.call_args.kwargs["timeout"], gemini_client.MAX_TIMEOUT_SECONDS)
+
+    def test_sensitive_content_is_redacted_before_provider_request(self):
+        response = MagicMock()
+        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+        http_client = MagicMock()
+        http_client.post.return_value = response
+        client_factory = MagicMock()
+        client_factory.return_value.__enter__.return_value = http_client
+        prompt = 'GEMINI_API_KEY="example-sensitive-marker-12345"\nprivate_key = marker-private-67890'
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "unit-test-key"}), \
+             patch("gemini_client.httpx.Client", client_factory):
+            gemini_client.generate_text(prompt)
+        sent_text = http_client.post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertNotIn("example-sensitive-marker-12345", sent_text)
+        self.assertNotIn("marker-private-67890", sent_text)
+        self.assertIn("[REDACTED]", sent_text)
+
+    def test_http_errors_are_sanitized_in_logs_and_return_no_text(self):
         import httpx
-        mock_client_instance = MagicMock()
-        mock_response = MagicMock()
-        mock_response.status_code = 401
-        mock_response.text = "Unauthorized"
-        mock_client_instance.post.side_effect = httpx.HTTPStatusError(
-            "Unauthorized",
-            request=MagicMock(),
-            response=mock_response
-        )
-        mock_client.return_value.__enter__.return_value = mock_client_instance
-        
-        # Execute
-        result = _call_watsonx_api("Test prompt")
-        
-        # Should return None on error
-        self.assertIsNone(result)
+        request = httpx.Request("POST", "https://example.test/generate")
+        response = httpx.Response(401, request=request, text="unit-test-secret-marker")
+        http_client = MagicMock()
+        http_client.post.return_value = response
+        client_factory = MagicMock()
+        client_factory.return_value.__enter__.return_value = http_client
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "unit-test-key"}), \
+             patch("gemini_client.httpx.Client", client_factory), \
+             self.assertLogs("gemini_client", level="WARNING") as captured:
+            self.assertIsNone(gemini_client.generate_text("test prompt"))
+        self.assertNotIn("unit-test-secret-marker", "\n".join(captured.output))
+
+    def test_analysis_failure_is_nonfatal_and_sanitized(self):
+        repo_data = {"file_tree": ["src/app.py"], "file_contents": {"src/app.py": "def run(): pass"}}
+        with patch("analyzer.generate_text", side_effect=RuntimeError("/private/local/path")):
+            result = analyze_repo(repo_data, include_ai_explanation=True)
+        self.assertIn("unavailable", result["error"].lower())
+        self.assertNotIn("/private/local/path", result["error"])
+
+    def test_analyze_api_defaults_to_no_gemini_source_sharing(self):
+        client = TestClient(app)
+        snapshot = {
+            "file_tree": ["src/app.py"],
+            "file_contents": {"src/app.py": "def run(): return 1"},
+            "error": None,
+        }
+        with patch("main.fetch_repo", return_value=snapshot), \
+             patch("analyzer.generate_text") as mocked:
+            response = client.post("/analyze", json={"github_url": "https://github.com/example/repo"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("not enabled", response.json()["warning"])
+        mocked.assert_not_called()
+
+    def test_health_and_repository_api_do_not_expose_credentials_or_local_paths(self):
+        client = TestClient(app)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+            health = client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertFalse(health.json()["gemini_configured"])
+        self.assertNotIn("GEMINI_API_KEY", health.text)
+        with patch("main.fetch_repo", return_value={
+            "file_tree": [], "file_contents": {}, "error": "Unexpected error: /home/private/repo"
+        }):
+            failed = client.post("/analyze", json={"github_url": "https://github.com/example/repo"})
+        self.assertEqual(failed.status_code, 502)
+        self.assertNotIn("/home/private/repo", failed.text)
+
+    def test_repository_ingestion_survives_missing_gemini_configuration(self):
+        client = TestClient(app)
+        snapshot = {
+            "file_tree": ["src/app.py"],
+            "file_contents": {"src/app.py": "def run():\n    return 1"},
+            "error": None,
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}), patch("main.fetch_repo", return_value=snapshot):
+            response = client.post("/analyze", json={
+                "github_url": "https://github.com/example/repo",
+                "include_ai_explanation": True,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["file_tree"], ["src/app.py"])
+        self.assertIn("Gemini is unavailable", response.json()["warning"])
+
+    def test_chat_uses_mocked_gemini_and_returns_source_bounded_answer(self):
+        client = TestClient(app)
+        repo_data = {"file_tree": ["src/app.py"], "file_contents": {"src/app.py": "def run():\n    return 1"}}
+        with patch("main.generate_text", return_value="`src/app.py:1` defines run.") as mocked:
+            response = client.post("/chat", json={
+                "github_url": "https://github.com/example/repo",
+                "question": "What does run do?",
+                "repo_data": repo_data,
+                "include_ai_explanation": True,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("src/app.py:1", response.json()["answer"])
+        self.assertIn("1: def run()", mocked.call_args.args[0])
+
+    def test_chat_provider_error_is_sanitized(self):
+        client = TestClient(app)
+        with patch("main.generate_text", side_effect=RuntimeError("/private/provider/path")):
+            response = client.post("/chat", json={
+                "github_url": "https://github.com/example/repo",
+                "question": "Explain this",
+                "repo_data": {"file_tree": ["a.py"], "file_contents": {"a.py": "x = 1"}},
+                "include_ai_explanation": True,
+            })
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("/private/provider/path", response.text)
+
+    def test_chat_defaults_to_no_source_sharing(self):
+        client = TestClient(app)
+        with patch("main.generate_text") as mocked:
+            response = client.post("/chat", json={
+                "github_url": "https://github.com/example/repo",
+                "question": "Explain this",
+                "repo_data": {"file_tree": ["a.py"], "file_contents": {"a.py": "x = 1"}},
+            })
+        self.assertEqual(response.status_code, 403)
+        mocked.assert_not_called()
 
 
 def run_tests():
@@ -368,7 +453,7 @@ def run_tests():
     suite.addTests(loader.loadTestsFromTestCase(TestAnalyzeRepo))
     suite.addTests(loader.loadTestsFromTestCase(TestHelperFunctions))
     suite.addTests(loader.loadTestsFromTestCase(TestPromptCreation))
-    suite.addTests(loader.loadTestsFromTestCase(TestWatsonxIntegration))
+    suite.addTests(loader.loadTestsFromTestCase(TestGeminiIntegration))
     
     # Run tests with verbose output
     runner = unittest.TextTestRunner(verbosity=2)

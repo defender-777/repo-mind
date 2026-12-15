@@ -6,12 +6,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import networkx as nx
 from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from execution_path.ast_analyzer import analyze_source
+from execution_path.explanation_service import explain_trace
 from execution_path.graph_builder import build_graph
 from execution_path.path_tracer import trace_paths
 from execution_path.service import analyze_question, index_repository
@@ -169,6 +171,18 @@ class TestResolutionAndGraph(unittest.TestCase):
         self.assertLessEqual(max((len(path["steps"]) for path in result["paths"]), default=0), 3)
         self.assertLessEqual(len(result["paths"]), 3)
 
+    def test_bounded_trace_prefers_resolved_local_calls(self):
+        graph = nx.DiGraph()
+        graph.add_node("root", entity_type="function", name="predict_image", file_path="main.py", start_line=1)
+        graph.add_node("external", entity_type="unresolved", name="file.read", file_path="main.py", start_line=2)
+        graph.add_node("local", entity_type="function", name="preprocess_image", file_path="z_utils.py", start_line=3)
+        graph.add_node("later", entity_type="function", name="interpret_result", file_path="a_service.py", start_line=1)
+        graph.add_edge("root", "external", relationship="calls", confidence="unresolved", call_site={"line": 10})
+        graph.add_edge("root", "local", relationship="calls", confidence="high", call_site={"line": 36})
+        graph.add_edge("root", "later", relationship="calls", confidence="high", call_site={"line": 42})
+        result = trace_paths(graph, "predict_image", selected_function="root", max_paths=1)
+        self.assertEqual(result["paths"][0]["node_ids"], ["root", "local"])
+
     def test_graph_is_deterministic(self):
         contents, tree = fixture_snapshot()
         first = index_repository("stable", contents, tree)
@@ -176,6 +190,37 @@ class TestResolutionAndGraph(unittest.TestCase):
         self.assertEqual(sorted(first.graph.nodes), sorted(second.graph.nodes))
         self.assertEqual(sorted((a, b, d["relationship"]) for a, b, d in first.graph.edges(data=True)),
                          sorted((a, b, d["relationship"]) for a, b, d in second.graph.edges(data=True)))
+
+
+class TestExplanationEvidence(unittest.TestCase):
+    def test_explanation_prompt_deduplicates_paths_and_keeps_limitations(self):
+        route = {
+            "symbol_id": "route-predict", "name": "POST /predict", "entity_type": "api_endpoint",
+            "file_path": "backend/app/main.py", "start_line": 23, "end_line": 23,
+            "relationship_to_previous": "entry", "resolution_confidence": "exact",
+            "metadata": {"method": "POST", "route": "/predict", "handler_name": "predict_image"},
+        }
+        handler = {
+            "symbol_id": "fn-predict", "name": "predict_image", "entity_type": "function",
+            "file_path": "backend/app/main.py", "start_line": 23, "end_line": 60,
+            "relationship_to_previous": "routes_to", "resolution_confidence": "exact",
+            "source": "def predict_image(): generate_intelligence(ripeness)",
+        }
+        paths = [{"steps": [route, handler]}, {"steps": [route, handler]}]
+        with patch("execution_path.explanation_service.generate_text", return_value="Grounded summary.") as generate:
+            result = explain_trace(
+                "Trace image upload",
+                paths,
+                limitations=["Static analysis cannot establish runtime behavior."],
+                unresolved_calls=[{"name": "val_transform", "file_path": "backend/app/utils.py", "start_line": 14}],
+            )
+        prompt = generate.call_args.args[0]
+        self.assertEqual(result, "Grounded summary.")
+        self.assertEqual(prompt.count("symbol=fn-predict"), 1)
+        self.assertIn("generate_intelligence(ripeness)", prompt)
+        self.assertIn("handler=predict_image", prompt)
+        self.assertIn("val_transform", prompt)
+        self.assertIn("Static-analysis limitations", prompt)
 
 
 class TestExecutionPathAPI(unittest.TestCase):
@@ -229,6 +274,19 @@ class TestExecutionPathAPI(unittest.TestCase):
             })
         self.assertEqual(fallback.status_code, 200)
         self.assertIn("deterministic trace remains available", " ".join(fallback.json()["limitations"]))
+
+    def test_optional_gemini_explanation_keeps_deterministic_graph(self):
+        with patch("execution_path.api.explain_trace", return_value="Evidence-based explanation.") as explain:
+            response = self.client.post("/execution-path/analyze", json={
+                **self.payload, "question": "POST /api/login", "include_ai_explanation": True,
+            })
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertTrue(result["execution_paths"])
+        self.assertTrue(result["nodes"])
+        self.assertEqual(result["explanation"]["text"], "Evidence-based explanation.")
+        self.assertEqual(result["explanation"]["provider"], "Gemini")
+        explain.assert_called_once()
 
     def test_oversize_and_unsafe_files_are_reported_not_read(self):
         bad = self.client.post("/execution-path/analyze", json={

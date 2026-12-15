@@ -97,7 +97,15 @@ def _bounded_paths(graph: nx.DiGraph, root: str, max_depth: int, max_paths: int)
         successors = sorted(
             (target for target in graph.successors(current)
              if graph.edges[current, target].get("relationship") in {"calls", "routes_to"}),
-            key=lambda target: (graph.nodes[target].get("file_path", ""), graph.nodes[target].get("start_line", 0), target),
+            key=lambda target: (
+                graph.edges[current, target].get("confidence") == "unresolved",
+                graph.edges[current, target].get("call_site", {}).get(
+                    "line", graph.nodes[target].get("start_line", 0)
+                ),
+                graph.nodes[target].get("file_path", ""),
+                graph.nodes[target].get("start_line", 0),
+                target,
+            ),
         )
         successors = [target for target in successors if target not in visited]
         if not successors:
