@@ -288,6 +288,39 @@
             background: rgba(102, 126, 234, 0.7);
         }
 
+        .explorer-nav { margin-top: 18px; }
+        .explorer-nav button { padding: 10px 18px; text-transform: none; letter-spacing: 0; }
+        .execution-section { display: none; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); border-radius: 15px; padding: 25px; margin: 24px 0; }
+        .execution-section.active { display: block; }
+        .execution-controls { display: grid; grid-template-columns: minmax(240px, 1fr) 200px 100px 100px auto; gap: 12px; align-items: end; }
+        .execution-controls label { display: block; color: #b8bdcb; font-size: .9rem; margin-bottom: 7px; }
+        .execution-controls input, .execution-controls select { width: 100%; padding: 12px; border-radius: 8px; color: #fff; background: #17172b; border: 1px solid #41415c; }
+        .execution-controls button, .graph-toolbar button { padding: 11px 16px; text-transform: none; letter-spacing: 0; }
+        .execution-summary { display: flex; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+        .execution-summary span { padding: 8px 12px; background: rgba(102,126,234,.13); border-radius: 8px; }
+        .execution-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, .8fr); gap: 18px; }
+        .graph-panel, .trace-panel, .source-panel, .explanation-panel { border: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.18); border-radius: 12px; padding: 16px; min-width: 0; }
+        .graph-scroll { height: 440px; overflow: hidden; border-radius: 8px; background: rgba(0,0,0,.2); }
+        .graph-scroll svg { width: 100%; height: 100%; touch-action: none; }
+        .graph-toolbar { display: flex; gap: 8px; margin: 8px 0; }
+        .graph-toolbar button { padding: 7px 11px; }
+        .graph-node { cursor: pointer; }
+        .graph-node rect { fill: #252644; stroke: #667eea; stroke-width: 2; rx: 10; }
+        .graph-node.endpoint rect { fill: #19443f; stroke: #48c9a4; }
+        .graph-node.unresolved rect { fill: #4a252c; stroke: #e87979; }
+        .graph-node.entry_point rect { fill: #4a3a1b; stroke: #f0be61; }
+        .graph-node text { fill: #fff; pointer-events: none; font-size: 13px; }
+        .graph-edge { stroke: #9299c6; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
+        .trace-step { border-left: 3px solid #667eea; padding: 10px 12px; margin: 10px 0; background: rgba(255,255,255,.04); border-radius: 0 8px 8px 0; cursor: pointer; }
+        .trace-step:hover, .trace-step.selected { background: rgba(102,126,234,.15); }
+        .trace-step small, .muted { color: #a5a8b8; }
+        .source-code { white-space: pre; overflow: auto; max-height: 360px; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; color: #e5e6ef; }
+        .source-line { display: flex; gap: 12px; }
+        .source-line-number { color: #7c8195; min-width: 36px; text-align: right; user-select: none; }
+        .ai-opt-in { margin: 14px 0; color: #c5c7d3; }
+        .ai-opt-in input { width: auto; margin-right: 7px; }
+        .execution-error { color: #ff8b8b; margin: 12px 0; }
+
         @media (max-width: 768px) {
             .results.active {
                 grid-template-columns: 1fr;
@@ -304,6 +337,9 @@
             h1 {
                 font-size: 2em;
             }
+            .execution-controls { grid-template-columns: 1fr 1fr; }
+            .execution-grid { grid-template-columns: 1fr; }
+            .graph-scroll { height: 340px; }
         }
     </style>
 </head>
@@ -312,6 +348,7 @@
         <header>
             <h1>🧠 RepoMind</h1>
             <p class="subtitle">AI-Powered Repository Analysis</p>
+            <div class="explorer-nav"><button type="button" onclick="openExecutionPathExplorer()">Execution Path Explorer</button></div>
         </header>
 
         <div class="input-section">
@@ -363,10 +400,41 @@
                 <button onclick="sendChatMessage()">Send</button>
             </div>
         </div>
+
+        <section class="execution-section" id="executionPathSection" aria-labelledby="executionPathTitle">
+            <h2 id="executionPathTitle">Execution Path Explorer</h2>
+            <p class="muted">Trace source-code call relationships from the repository snapshot. Static results may not capture dynamic runtime behavior.</p>
+            <div class="execution-controls">
+                <div><label for="executionQuestion">Workflow question</label><input id="executionQuestion" type="text" placeholder="Ask how a feature works, e.g. How does user authentication work?"></div>
+                <div><label for="executionEntryPoint">Entry point (optional)</label><select id="executionEntryPoint"><option value="">Auto-match</option></select></div>
+                <div><label for="executionDepth">Max depth</label><input id="executionDepth" type="number" min="1" max="12" value="8"></div>
+                <div><label for="executionPaths">Max paths</label><input id="executionPaths" type="number" min="1" max="10" value="5"></div>
+                <div><button id="executionAnalyzeButton" type="button" onclick="analyzeExecutionPath()">Analyze path</button></div>
+            </div>
+            <label class="ai-opt-in"><input id="executionAiOptIn" type="checkbox">Optional: send the traced source excerpts and references to the existing Watsonx provider for a natural-language explanation.</label>
+            <div id="executionStatus" class="muted" role="status"></div>
+            <div id="executionError" class="execution-error" role="alert"></div>
+            <div id="executionResults" hidden>
+                <div id="executionSummary" class="execution-summary"></div>
+                <div class="execution-grid">
+                    <div class="graph-panel"><h3>Execution graph</h3><p class="muted">Arrows show caller → callee; drag to pan and use the mouse wheel or controls to zoom.</p>
+                        <div class="graph-toolbar"><button type="button" onclick="zoomExecutionGraph(1.2)">Zoom in</button><button type="button" onclick="zoomExecutionGraph(0.83)">Zoom out</button><button type="button" onclick="resetExecutionGraph()">Reset</button></div>
+                        <div id="executionGraph" class="graph-scroll" aria-label="Interactive execution graph"></div>
+                    </div>
+                    <div class="trace-panel"><h3>Step-by-step trace</h3><div id="executionTrace"></div></div>
+                </div>
+                <div class="execution-grid" style="margin-top:18px">
+                    <div class="source-panel"><h3>Source inspection</h3><div id="executionSourceMeta" class="muted">Select a trace step or graph node.</div><div id="executionSource" class="source-code"></div></div>
+                    <div class="explanation-panel"><h3>Explanation and limitations</h3><div id="executionExplanation"></div><ul id="executionLimitations"></ul></div>
+                </div>
+            </div>
+        </section>
     </div>
 
     <script>
-        const API_BASE = 'http://127.0.0.1:8000';
+        const forwardedHost = location.hostname.replace(/^\d+-/, '8000-');
+        const API_BASE = new URLSearchParams(location.search).get('api') ||
+            (/^\d+-/.test(location.hostname) ? `${location.protocol}//${forwardedHost}` : 'http://127.0.0.1:8000');
         let currentRepoUrl = '';
 
         async function analyzeRepo() {
@@ -565,5 +633,6 @@
             }
         });
     </script>
+    <script src="execution_path.js"></script>
 </body>
 </html>

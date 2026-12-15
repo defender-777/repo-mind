@@ -75,7 +75,7 @@ Ask questions about the repository and get instant AI-powered answers:
 ##  Setup Instructions
 
 ### Prerequisites
-- Python 3.8 or higher
+- Python 3.11 or higher (required by the pinned Tree-sitter language pack)
 - Git installed on your system
 - IBM Cloud account with watsonx.ai access
 
@@ -233,6 +233,7 @@ repomind/
 ## Security Notes
 
 - Never commit your `.env` file with API keys
+- The upstream repository had a tracked `backend/.env`; this feature branch removes it and adds ignore rules. Because a branch deletion does not erase prior Git history, rotate any credentials that may have appeared in it.
 - The `.bobignore` file prevents sensitive files from being shared with Bob
 - API keys should be rotated regularly
 - Consider implementing rate limiting for production use
@@ -251,6 +252,109 @@ repomind/
 
 
 ---
+
+## Execution Path Explorer
+
+The Execution Path Explorer complements architecture summaries and chat with deterministic, source-grounded call tracing. It parses source text returned by the existing repository analysis flow; it never imports or executes repository code. The Explorer is integrated into the browser app and prompts users to analyze a repository before tracing.
+
+Supported source languages are Python (`.py`), JavaScript (`.js`, `.jsx`), TypeScript (`.ts`), and TypeScript JSX (`.tsx`). Tree-sitter extracts functions, methods, classes, route declarations, imports, and calls. The resolver connects same-file and imported definitions conservatively, records confidence and unresolved edges, and does not connect unrelated same-named functions across files.
+
+```mermaid
+flowchart LR
+  A[Loaded repository snapshot] --> B[Bounded source discovery]
+  B --> C[Tree-sitter parsers]
+  C --> D[Symbols, routes, calls, imports]
+  D --> E[Conservative symbol resolver]
+  E --> F[Directed NetworkX graph]
+  F --> G[Question matching and bounded path tracing]
+  G --> H[Trace, source references, limitations]
+  H --> I[Interactive browser graph and source panel]
+  H -. optional, user-selected .-> J[Existing Watsonx explanation]
+```
+
+### Use and API
+
+1. Start the FastAPI backend and load a repository in the existing browser UI.
+2. Select **Execution Path Explorer**, enter a question (for example, `Trace POST /api/login`), optionally choose an entry point, then select **Analyze path**.
+3. Select a graph node or trace step to view its source excerpt and line numbers. Arrows point from caller to callee; route nodes point to their handlers. Unresolved calls are shown as unresolved rather than guessed.
+4. Watsonx explanation is off by default. Selecting the opt-in sends only excerpts and references from the computed trace to the existing provider. If Watsonx is unavailable, the deterministic trace still returns.
+
+The API uses the file snapshot already returned to the client by `POST /analyze`:
+
+```http
+POST /execution-path/analyze
+Content-Type: application/json
+```
+
+```json
+{
+  "repository_id": "https://github.com/example/project",
+  "question": "Trace POST /api/login",
+  "file_tree": ["routes/auth.py", "services/auth.py"],
+  "file_contents": {
+    "routes/auth.py": "@app.post('/api/login')\ndef login(payload): ...",
+    "services/auth.py": "def authenticate_user(payload): ..."
+  },
+  "max_depth": 8,
+  "max_paths": 5,
+  "include_ai_explanation": false
+}
+```
+
+The response contains `workflow`, `execution_paths` with ordered source-referenced steps, graph `nodes` and `edges`, `candidates` when matching is ambiguous or no query tokens match, `entry_points`, deterministic `explanation.overview`, `limitations`, and `index_status`. An unmatched question returns no trace and offers real indexed symbols for explicit selection. Each step includes its symbol identifier, source path, start/end lines, edge relationship, and resolution confidence. `POST /execution-path/index` indexes and reports snapshot status; `GET /execution-path/status?repository_id=...` retrieves the latest in-memory status; `POST /execution-path/source` returns line-numbered source for a selected symbol.
+
+Representative response shape (counts and locations depend on the loaded snapshot):
+
+```json
+{
+  "success": true,
+  "workflow": {
+    "name": "authenticate_user",
+    "entry_point": "POST /api/login",
+    "total_functions": 3,
+    "total_files": 3,
+    "traversal_depth": 2,
+    "graph_complete": false,
+    "needs_selection": false
+  },
+  "execution_paths": [{
+    "steps": [{
+      "sequence": 1,
+      "name": "POST /api/login",
+      "symbol_id": "route::POST /api/login::routes/auth.py:12",
+      "file_path": "routes/auth.py",
+      "start_line": 12,
+      "end_line": 12,
+      "relationship_to_previous": "entry",
+      "resolution_confidence": "exact"
+    }]
+  }],
+  "nodes": [],
+  "edges": [],
+  "candidates": [],
+  "limitations": ["Unresolved calls remain unconnected rather than guessed."]
+}
+```
+
+### Graph direction and limitations
+
+- `caller → callee`: a syntactic call resolved to an indexed definition.
+- `API endpoint → handler`: a detected route declaration resolved to its local handler.
+- `unresolved node`: a call site whose target could not be conservatively resolved.
+- `class → method` and `subclass → base class`: structural relationships.
+
+The existing repository ingestion returns a bounded snapshot (up to 50 content files, with its existing per-file limit). The Explorer cannot analyze source that is absent from that snapshot; omitted paths and parser failures are reported. The API also bounds per-request source volume, file count, path length, traversal depth, and returned paths. In-memory indexes are content-fingerprinted and bounded to eight repository snapshots. Dynamic dispatch, reflection, framework middleware, runtime-selected branches, and behavior of external dependencies may not appear in the graph; static analysis is not a guarantee of runtime execution.
+
+### Dependencies and tests
+
+`backend/requirements.txt` (or the root `requirements.txt` for the Streamlit installation) adds NetworkX and `tree-sitter-language-pack==2.2.0`. Install with `pip install -r backend/requirements.txt` and run the backend tests with:
+
+```bash
+cd backend
+python -m unittest discover -v
+```
+
+The test suite includes Tree-sitter extraction for all supported languages, route detection, import resolution, unresolved symbols, graph/path traversal, cycle and size limits, API contracts, source inspection, and existing RepoMind regression tests.
 
 ## License
 

@@ -1,0 +1,16 @@
+# Local credentials and runtime configuration
+.env
+.env.*
+!.env.example
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Test and build outputs
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
