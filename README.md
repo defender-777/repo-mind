@@ -2,7 +2,7 @@
 
 **AI-Powered GitHub Repository Onboarding Copilot**
 
-RepoMind is an intelligent tool that helps developers quickly understand and onboard to new GitHub repositories. By leveraging IBM's Granite AI model via watsonx.ai, it automatically analyzes repository structure, generates comprehensive documentation, and provides an interactive Q&A interface.
+RepoMind helps developers inspect GitHub repositories through bounded source ingestion, deterministic static analysis, and optional Gemini explanations. It generates architecture and module summaries, answers source-grounded questions, and traces execution paths without running repository code.
 
 ---
 
@@ -57,13 +57,13 @@ Ask questions about the repository and get instant AI-powered answers:
 ### Backend
 - **FastAPI** - Modern, fast Python web framework
 - **GitPython** - Repository cloning and file extraction
-- **httpx** - Async HTTP client for API calls
+- **httpx** - HTTP client for Gemini REST calls
 - **python-dotenv** - Environment variable management
 
-### AI/ML
-- **IBM watsonx.ai** - Enterprise AI platform
-- **IBM Granite 3 8B Instruct** - Advanced language model for code analysis
-- **Model ID**: `ibm/granite-3-8b-instruct`
+### AI explanations
+- **Google Gemini GenerateContent API** - Optional natural-language explanations
+- **Model**: `GEMINI_MODEL` (defaults to `gemini-3.5-flash-lite`)
+- **Credential**: `GEMINI_API_KEY`, read by the backend only
 
 ### Frontend
 - **Vanilla JavaScript** - Lightweight, no framework overhead
@@ -77,53 +77,36 @@ Ask questions about the repository and get instant AI-powered answers:
 ### Prerequisites
 - Python 3.11 or higher (required by the pinned Tree-sitter language pack)
 - Git installed on your system
-- IBM Cloud account with watsonx.ai access
+- A Gemini API key for natural-language explanations; deterministic repository loading and Explorer tracing work without it
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/yourusername/repomind.git
-cd repomind
+git clone https://github.com/defender-777/repo-mind.git
+cd repo-mind
 ```
 
 ### 2. Install Dependencies
 ```bash
-cd backend
-pip install -r requirements.txt
+python -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
 ```
 
 ### 3. Configure Environment Variables
-Create a `.env` file in the `backend` directory:
-
-```env
-WATSONX_API_KEY=your_ibm_cloud_api_key
-WATSONX_PROJECT_ID=your_watsonx_project_id
-WATSONX_URL=https://us-south.ml.cloud.ibm.com
-```
-
-**To get your credentials:**
-1. Sign up for [IBM Cloud](https://cloud.ibm.com/)
-2. Create a watsonx.ai project
-3. Generate an API key from IBM Cloud IAM
-4. Copy your project ID from watsonx.ai
-
-### 4. Start the Backend Server
-```bash
-cd backend
-python -m uvicorn main:app --reload --port 8000
-```
-
-The API will be available at `http://localhost:8000`
-
-### 5. Open the Frontend
-Open `frontend/index.html` in your web browser, or serve it with a local server:
+Copy the placeholder template to a local backend environment file:
 
 ```bash
-# Using Python's built-in server
-cd frontend
-python -m http.server 3000
+cp backend/.env.example backend/.env
 ```
 
-Then navigate to `http://localhost:3000`
+The backend loads `backend/.env` relative to the project location, regardless of the shell's current directory. Set `GEMINI_API_KEY` in `backend/.env` for local development or in the backend runtime's secure environment settings. The template contains placeholders only. Never commit a real key or send it to browser code. Optional settings are `GEMINI_MODEL`, `GEMINI_API_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, and `PORT`.
+
+### 4. Start the application
+```bash
+cd backend && python -m uvicorn main:app --reload --port 8000
+```
+
+Open `http://localhost:8000`. FastAPI serves both the browser UI and API from the same origin. API documentation is at `http://localhost:8000/docs`.
 
 ---
 
@@ -141,9 +124,12 @@ POST /analyze
 Content-Type: application/json
 
 {
-  "github_url": "https://github.com/user/repo"
+  "github_url": "https://github.com/user/repo",
+  "include_ai_explanation": false
 }
 ```
+
+`include_ai_explanation` defaults to `false`. Set it to `true` only after approving transmission of selected repository excerpts to Google Gemini. In the browser UI, the equivalent consent checkbox is off by default. Common credential assignments, common API-token formats, and PEM private-key blocks are redacted best-effort before provider requests; this cannot guarantee detection of every secret, so review the repository before opting in. Repository ingestion and deterministic Explorer tracing do not require Gemini.
 
 **Response:**
 ```json
@@ -155,7 +141,8 @@ Content-Type: application/json
   "architecture_summary": "This is a Python web application...",
   "module_breakdown": "Main modules include...",
   "key_flows": "Key flows: 1. Authentication...",
-  "error": null
+  "error": null,
+  "warning": null
 }
 ```
 
@@ -167,6 +154,7 @@ Content-Type: application/json
 {
   "github_url": "https://github.com/user/repo",
   "question": "What is the main purpose of this repository?",
+  "include_ai_explanation": true,
   "repo_data": {
     "file_tree": [...],
     "file_contents": {...}
@@ -178,39 +166,11 @@ Content-Type: application/json
 
 ---
 
-## 🤖 How IBM Bob Was Used in Development
+## Configuration and security
 
-RepoMind was built with the assistance of **IBM Bob**, an AI-powered development copilot. Bob helped accelerate development through:
+The Gemini key is read only by the backend from `GEMINI_API_KEY` and is sent to Google in the `x-goog-api-key` header. It is not included in application responses or logs. The repository ignores `.env` files and includes `.env.example` with placeholders only. AI calls are opt-in for repository summaries and chat; Explorer explanations also require their own explicit opt-in.
 
-### 1. **Architecture Planning**
-- Designed the three-tier architecture (repo handler, analyzer, API)
-- Planned the file prioritization system for efficient repository analysis
-- Structured the watsonx.ai integration strategy
-
-### 2. **Code Implementation**
-- **repo_handler.py**: Bob implemented the complete repository cloning and file extraction logic with intelligent prioritization
-- **analyzer.py**: Created the watsonx.ai integration with proper prompt engineering for three distinct analysis types
-- **main.py**: Built the FastAPI backend with proper error handling, CORS configuration, and request/response models
-
-### 3. **Best Practices**
-- Implemented comprehensive error handling across all modules
-- Added proper type hints and documentation
-- Created modular, maintainable code structure
-- Included example usage and testing code
-
-### 4. **Problem Solving**
-- Debugged PowerShell command syntax issues for Windows compatibility
-- Fixed IAM token authentication for watsonx.ai API
-- Optimized file reading with size limits and encoding fallbacks
-
-### 5. **Documentation**
-- Generated detailed docstrings for all functions
-- Created this comprehensive README
-- Documented API endpoints with examples
-
-**Development Sessions:** All Bob interactions are documented in the `bob_sessions/` directory, providing a complete audit trail of the development process.
-
----
+Older Git history contains a previously committed backend environment file. Rotate any credentials that may have appeared there. Removing a file from the current tree does not erase it from Git history.
 
 ## 📁 Project Structure
 
@@ -219,9 +179,9 @@ repomind/
 ├── backend/
 │   ├── main.py              # FastAPI application and endpoints
 │   ├── repo_handler.py      # GitHub repository cloning and file extraction
-│   ├── analyzer.py          # watsonx.ai integration and AI analysis
+│   ├── analyzer.py          # Gemini summaries with source-grounded prompts
+│   ├── gemini_client.py     # Backend-only Gemini REST client
 │   ├── requirements.txt     # Python dependencies
-│   └── .env                 # Environment variables (not in git)
 ├── frontend/
 │   └── index.html           # Single-page web application
 ├── bob_sessions/            # Development session logs with IBM Bob
@@ -230,23 +190,17 @@ repomind/
 
 ---
 
-## Security Notes
-
-- Never commit your `.env` file with API keys
-- The upstream repository had a tracked `backend/.env`; this feature branch removes it and adds ignore rules. Because a branch deletion does not erase prior Git history, rotate any credentials that may have appeared in it.
-- The `.bobignore` file prevents sensitive files from being shared with Bob
-- API keys should be rotated regularly
-- Consider implementing rate limiting for production use
-
----
-
 ## Features in Action
 
 1. **Paste any GitHub URL** into the input field
-2. **Click Analyze** to start the AI-powered analysis
+2. **Optionally enable Gemini source sharing** before asking for AI-generated summaries or chat answers; otherwise, continue with repository ingestion and deterministic Explorer analysis only
 3. **View comprehensive insights** in three organized panels
 4. **Ask questions** using the interactive chat interface
-5. **Get instant answers** powered by IBM Granite AI
+5. **Get source-grounded answers** powered by Gemini when the backend key is configured
+
+### Separate frontend origin (optional)
+
+FastAPI serves the frontend and API from one origin by default. If you serve `frontend/index.html` separately during development, set the frontend API base with the `api` query parameter, for example `http://127.0.0.1:3000/?api=http://127.0.0.1:8000`. The backend must allow that exact frontend origin in `CORS_ALLOWED_ORIGINS` (comma-separated origins); never put the Gemini key in the frontend or in the query string.
 
 ---
 
@@ -269,7 +223,7 @@ flowchart LR
   F --> G[Question matching and bounded path tracing]
   G --> H[Trace, source references, limitations]
   H --> I[Interactive browser graph and source panel]
-  H -. optional, user-selected .-> J[Existing Watsonx explanation]
+  H -. optional, user-selected .-> J[Gemini explanation]
 ```
 
 ### Use and API
@@ -277,7 +231,7 @@ flowchart LR
 1. Start the FastAPI backend and load a repository in the existing browser UI.
 2. Select **Execution Path Explorer**, enter a question (for example, `Trace POST /api/login`), optionally choose an entry point, then select **Analyze path**.
 3. Select a graph node or trace step to view its source excerpt and line numbers. Arrows point from caller to callee; route nodes point to their handlers. Unresolved calls are shown as unresolved rather than guessed.
-4. Watsonx explanation is off by default. Selecting the opt-in sends only excerpts and references from the computed trace to the existing provider. If Watsonx is unavailable, the deterministic trace still returns.
+4. Gemini explanation is off by default. Selecting the opt-in sends only excerpts, references, unresolved calls, and limitations from the computed trace. If Gemini is unconfigured or unavailable, the deterministic trace still returns.
 
 The API uses the file snapshot already returned to the client by `POST /analyze`:
 
@@ -364,8 +318,6 @@ This project is licensed under the MIT License.
 
 ## Acknowledgments
 
-- **IBM watsonx.ai** for providing the AI infrastructure
-- **IBM Granite Model** for powerful code analysis capabilities
 - **IBM Bob** for accelerating the development process
 - **FastAPI** for the excellent web framework
 - **GitPython** for seamless Git integration
