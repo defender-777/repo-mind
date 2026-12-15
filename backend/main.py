@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 from repo_handler import fetch_repo
 from analyzer import analyze_repo, _call_watsonx_api
+from execution_path.api import router as execution_path_router
 
 # Load environment variables from .env file
 load_dotenv()
@@ -26,11 +27,12 @@ app = FastAPI(
 # Add CORS middleware to allow all origins (for frontend development)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins
+    allow_origins=["*"],  # Allow all origins (for frontend development)
     allow_credentials=True,
     allow_methods=["*"],  # Allow all methods
     allow_headers=["*"],  # Allow all headers
 )
+app.include_router(execution_path_router)
 
 
 # Request/Response Models
@@ -315,6 +317,7 @@ async def root():
             "health": "/health",
             "analyze": "/analyze",
             "chat": "/chat",
+            "execution_path": "/execution-path/analyze",
             "docs": "/docs"
         }
     }

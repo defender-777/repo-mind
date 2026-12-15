@@ -3,3 +3,5 @@ uvicorn
 gitpython
 httpx
 python-dotenv
+networkx>=3.2,<4
+tree-sitter-language-pack==2.2.0
