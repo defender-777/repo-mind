@@ -96,10 +96,10 @@ pip install -r backend/requirements.txt
 Copy the placeholder template to a local backend environment file:
 
 ```bash
-cp .env.example backend/.env
+cp backend/.env.example backend/.env
 ```
 
-Set `GEMINI_API_KEY` in `backend/.env` for local development or in the backend runtime's secure environment settings. The template contains placeholders only. Never commit a real key or send it to browser code. Optional settings are `GEMINI_MODEL`, `GEMINI_API_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, and `PORT`.
+The backend loads `backend/.env` relative to the project location, regardless of the shell's current directory. Set `GEMINI_API_KEY` in `backend/.env` for local development or in the backend runtime's secure environment settings. The template contains placeholders only. Never commit a real key or send it to browser code. Optional settings are `GEMINI_MODEL`, `GEMINI_API_TIMEOUT_SECONDS`, `CORS_ALLOWED_ORIGINS`, and `PORT`.
 
 ### 4. Start the application
 ```bash
